@@ -640,7 +640,7 @@ void FlipperHTTP::loop()
         // print the available commands
         if (_data.startsWith("[LIST]"))
         {
-            this->uart->println(F("[LIST], [PING], [REBOOT], [WIFI/IP], [WIFI/SCAN], [WIFI/SAVE], [WIFI/CONNECT], [WIFI/DISCONNECT], [WIFI/LIST], [GET], [GET/HTTP], [POST/HTTP], [PUT/HTTP], [DELETE/HTTP], [GET/BYTES], [POST/BYTES], [PARSE], [PARSE/ARRAY], [LED/ON], [LED/OFF], [IP/ADDRESS], [WIFI/AP], [VERSION], [DEAUTH], [WIFI/STATUS]"));
+            this->uart->println(F("[LIST], [PING], [REBOOT], [WIFI/IP], [WIFI/SCAN], [WIFI/SAVE], [WIFI/CONNECT], [WIFI/DISCONNECT], [WIFI/LIST], [GET], [GET/HTTP], [POST/HTTP], [PUT/HTTP], [DELETE/HTTP], [GET/BYTES], [POST/BYTES], [PARSE], [PARSE/ARRAY], [LED/ON], [LED/OFF], [IP/ADDRESS], [WIFI/AP], [VERSION], [DEAUTH], [WIFI/STATUS], [GOPHER]"));
         }
         // handle [LED/ON] command
         else if (_data.startsWith("[LED/ON]"))
@@ -1498,6 +1498,174 @@ void FlipperHTTP::loop()
             }
             deauther.stop();
             this->uart->println(F("[DEAUTH/STOPPED]"));
+        }
+        // Handle [GOPHER] command - Gopher protocol support
+        // Format: [GOPHER:host:port:selector] or [GOPHER]{"host":"...","port":70,"selector":"..."}
+        else if (_data.startsWith("[GOPHER]") || _data.startsWith("[GOPHER:"))
+        {
+            if (!this->wifi.isConnected() && !this->wifi.connect(loaded_ssid, loaded_pass))
+            {
+                this->uart->println(F("[ERROR] Not connected to WiFi. Failed to reconnect."));
+                this->led.off();
+                return;
+            }
+
+            String host = "";
+            uint16_t port = GOPHER_DEFAULT_PORT;
+            String selector = "";
+
+            // Check if JSON format or simple format
+            if (_data.startsWith("[GOPHER]{"))
+            {
+                // JSON format: [GOPHER]{"host":"gopher.floodgap.com","port":70,"selector":"/"}
+                String jsonData = _data.substring(strlen("[GOPHER]"));
+                jsonData.trim();
+
+                JsonDocument doc;
+                DeserializationError error = deserializeJson(doc, jsonData);
+
+                if (error)
+                {
+                    this->uart->println(F("[ERROR] Failed to parse Gopher JSON."));
+                    this->led.off();
+                    return;
+                }
+
+                if (!doc["host"])
+                {
+                    this->uart->println(F("[ERROR] JSON must contain 'host'."));
+                    this->led.off();
+                    return;
+                }
+
+                host = doc["host"].as<String>();
+                if (doc["port"])
+                {
+                    port = doc["port"].as<uint16_t>();
+                }
+                if (doc["selector"])
+                {
+                    selector = doc["selector"].as<String>();
+                }
+            }
+            else
+            {
+                // Simple format: [GOPHER:host:port:selector]
+                String params = _data.substring(strlen("[GOPHER:"));
+                params.trim();
+                if (params.endsWith("]"))
+                {
+                    params = params.substring(0, params.length() - 1);
+                }
+
+                // Parse colon-separated parameters
+                int firstColon = params.indexOf(':');
+                if (firstColon == -1)
+                {
+                    // Just host provided
+                    host = params;
+                }
+                else
+                {
+                    host = params.substring(0, firstColon);
+                    int secondColon = params.indexOf(':', firstColon + 1);
+                    if (secondColon == -1)
+                    {
+                        // host:port
+                        port = params.substring(firstColon + 1).toInt();
+                    }
+                    else
+                    {
+                        // host:port:selector
+                        port = params.substring(firstColon + 1, secondColon).toInt();
+                        selector = params.substring(secondColon + 1);
+                    }
+                }
+            }
+
+            // Validate inputs
+            if (host.length() == 0)
+            {
+                this->uart->println(F("[ERROR] Gopher host cannot be empty."));
+                this->led.off();
+                return;
+            }
+
+            // Create Gopher client and connect
+            GopherClient gopher;
+            this->uart->println(F("[GOPHER/CONNECTING]"));
+
+            if (!gopher.connect(host.c_str(), port))
+            {
+                this->uart->print(F("[ERROR] Gopher connection failed: "));
+                this->uart->println(gopher.getLastError());
+                this->led.off();
+                return;
+            }
+
+            this->uart->println(F("[GOPHER/CONNECTED]"));
+
+            // Send Gopher request
+            if (!gopher.sendRequest(selector.c_str()))
+            {
+                this->uart->print(F("[ERROR] Gopher request failed: "));
+                this->uart->println(gopher.getLastError());
+                gopher.close();
+                this->led.off();
+                return;
+            }
+
+            this->uart->println(F("[GOPHER/RECEIVING]"));
+
+            // Receive and stream response
+            char buffer[GOPHER_BUFFER_SIZE];
+            bool receivedData = false;
+            int linesReceived = 0;
+
+            while (gopher.isConnected())
+            {
+                int bytesRead = gopher.receiveLine(buffer, sizeof(buffer));
+
+                if (bytesRead < 0)
+                {
+                    // Error occurred
+                    this->uart->print(F("[ERROR] Gopher receive error: "));
+                    this->uart->println(gopher.getLastError());
+                    break;
+                }
+                else if (bytesRead == 0)
+                {
+                    // No more data
+                    break;
+                }
+                else
+                {
+                    receivedData = true;
+                    linesReceived++;
+
+                    // Check for Gopher terminator
+                    if (isGopherTerminator(buffer))
+                    {
+                        break;
+                    }
+
+                    // Send line over UART
+                    this->uart->println(buffer);
+                }
+            }
+
+            gopher.close();
+
+            if (receivedData)
+            {
+                this->uart->flush();
+                this->uart->println();
+                this->uart->println(F("[GOPHER/END]"));
+            }
+            else
+            {
+                this->uart->println(F("[ERROR] No data received from Gopher server."));
+            }
         }
 
         this->led.off();

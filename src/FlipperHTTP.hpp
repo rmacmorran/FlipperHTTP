@@ -61,6 +61,7 @@ Change Log:
 #include "led.hpp"
 #include "uart.hpp"
 #include "wifi_utils.hpp"
+#include "gopher_client.hpp"
 #include <ArduinoJson.h>
 #include <Arduino.h>
 #include <ArduinoHttpClient.h>
